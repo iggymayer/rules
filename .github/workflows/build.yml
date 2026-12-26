@@ -1,0 +1,87 @@
+name: Build Bilibili PCDN rules
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - data/bilibili-pcdn
+      - .github/workflows/build.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-bilibili-pcdn-blocking-rules
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout rules
+        uses: actions/checkout@v7
+
+      - name: Checkout v2fly/domain-list-community
+        uses: actions/checkout@v7
+        with:
+          repository: v2fly/domain-list-community
+          path: community
+
+      - name: Checkout meta-rules-converter
+        uses: actions/checkout@v7
+        with:
+          repository: MetaCubeX/meta-rules-converter
+          path: converter
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+          cache-dependency-path: ./go.sum
+
+      - name: Generate bilibili-pcdn.dat
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p community/custom-data
+          awk '
+            {
+              sub(/\r$/, "")
+              sub(/^[[:space:]]+/, "")
+              sub(/[[:space:]]+$/, "")
+              if ($0 == "" || substr($0, 1, 1) == "#") next
+              if (substr($0, 1, 2) == "+.") {
+                print "domain:" substr($0, 3)
+              } else {
+                print "full:" $0
+              }
+            }
+          ' data/bilibili-pcdn > community/custom-data/bilibili-pcdn
+          test -s community/custom-data/bilibili-pcdn
+          cd community
+          go run . -datapath=./custom-data -outputname=bilibili-pcdn.dat -outputdir=..
+          test -s ../bilibili-pcdn.dat
+
+      - name: Convert dat to meta rules
+        run: |
+          mkdir -p meta-rule/geo/geosite
+          cd converter
+          go build -o ./converter .
+          ./converter geosite -f ../bilibili-pcdn.dat -o ../meta-rule/geo/geosite
+          test -s ../meta-rule/geo/geosite/bilibili-pcdn.mrs
+
+      - name: Force-push geo rules to meta branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git -C meta-rule init --initial-branch=meta
+          git -C meta-rule config user.name "github-actions[bot]"
+          git -C meta-rule config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C meta-rule add geo
+          git -C meta-rule commit -m "Update Bilibili PCDN blocking rules"
+          git -C meta-rule push --force \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            meta
